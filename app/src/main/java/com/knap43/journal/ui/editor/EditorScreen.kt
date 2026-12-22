@@ -71,6 +71,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.knap43.journal.data.Attachment
+import com.knap43.journal.data.FolderSync
 import com.knap43.journal.data.JournalRepository
 import com.knap43.journal.ui.theme.ProseStyle
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +88,7 @@ private const val AUTOSAVE_DELAY_MS = 700L
 @Composable
 fun EditorScreen(
     repository: JournalRepository,
+    folder: FolderSync,
     appScope: CoroutineScope,
     entryId: Long?,
     sessionKey: String,
@@ -95,15 +97,18 @@ fun EditorScreen(
     // Survives rotation, so a page created a moment ago is reopened rather than duplicated.
     var savedId by rememberSaveable(sessionKey) { mutableStateOf(entryId) }
     val state = remember(sessionKey) {
-        EditorState(repository, appScope, savedId) { savedId = it }
+        EditorState(repository, folder, appScope, savedId) { savedId = it }
     }
 
     LaunchedEffect(state) { state.load() }
+    LaunchedEffect(state, state.entryId) {
+        state.entryId?.let { id -> repository.observeOne(id).collect { state.refresh() } }
+    }
     LaunchedEffect(state.title, state.body, state.date) {
         delay(AUTOSAVE_DELAY_MS)
         state.flush()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.flush() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.flushToFile() }
     DisposableEffect(state) { onDispose { state.flush() } }
 
     val leave = {

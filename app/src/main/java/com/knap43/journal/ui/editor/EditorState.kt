@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.knap43.journal.data.Attachment
 import com.knap43.journal.data.Entry
+import com.knap43.journal.data.EntryWithAttachments
+import com.knap43.journal.data.FolderSync
 import com.knap43.journal.data.JournalRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -25,6 +27,7 @@ import java.time.LocalDate
 @Stable
 class EditorState(
     private val repository: JournalRepository,
+    private val folder: FolderSync,
     private val appScope: CoroutineScope,
     initialId: Long?,
     private val onCreated: (Long) -> Unit,
@@ -32,6 +35,7 @@ class EditorState(
     private val mutex = Mutex()
     private var stored: Entry? = null
     private var dirty = false
+    private var leaving = false
 
     var entryId: Long? by mutableStateOf(initialId)
         private set
@@ -58,13 +62,30 @@ class EditorState(
         if (found == null) {
             missing = true
         } else {
-            stored = found.entry
-            date = found.entry.date
-            title = found.entry.title
-            body = found.entry.body
-            attachments = found.orderedAttachments
+            show(found)
         }
         loaded = true
+    }
+
+    private fun show(found: EntryWithAttachments) {
+        stored = found.entry
+        attachments = found.orderedAttachments
+        if (dirty) return
+        date = found.entry.date
+        title = found.entry.title
+        body = found.entry.body
+    }
+
+    /** Takes over an edit made to the entry's file, unless something is being typed here. */
+    suspend fun refresh() = mutex.withLock {
+        val base = stored
+        if (!loaded || missing || leaving || dirty || base == null) return@withLock
+        val found = repository.get(base.id)
+        when {
+            dirty || leaving -> Unit // typed meanwhile; saving will notice the other version
+            found == null -> missing = true
+            found.entry.updatedAt > base.updatedAt -> show(found)
+        }
     }
 
     fun updateTitle(value: String) { title = value; dirty = true }
@@ -74,36 +95,48 @@ class EditorState(
     /** Writes pending text, if any. Safe to call as often as you like. */
     fun flush(): Job = appScope.launch { mutex.withLock { persistLocked() } }
 
+    /** For when the app is left: the file should have the text too. */
+    fun flushToFile(): Job = appScope.launch {
+        mutex.withLock { persistLocked() }
+        folder.request()
+    }
+
     fun addPhotos(uris: List<Uri>): Job = appScope.launch {
         if (uris.isEmpty()) return@launch
         mutex.withLock {
-            val id = ensureEntryLocked()
-            for (uri in uris) {
-                repository.addAttachment(id, uri)?.let { attachments = attachments + it }
-            }
+            ensureEntryLocked()
+            persistLocked()
+            val id = entryId ?: return@withLock
+            uris.forEach { repository.addAttachment(id, it) }
+            repository.get(id)?.let(::show)
         }
     }
 
     fun removePhoto(attachment: Attachment): Job = appScope.launch {
         mutex.withLock {
+            persistLocked()
             repository.removeAttachment(attachment)
-            attachments = attachments - attachment
+            entryId?.let { repository.get(it) }?.let(::show)
         }
     }
 
     /** Leaving the page on purpose: save it, or discard it if it ended up empty. */
     fun close(): Job = appScope.launch {
+        leaving = true
         mutex.withLock {
             val id = entryId
             if (id != null && isEmpty) repository.delete(id) else persistLocked()
         }
+        folder.request()
     }
 
     fun delete(): Job = appScope.launch {
+        leaving = true
         mutex.withLock {
             entryId?.let { repository.delete(it) }
             dirty = false
         }
+        folder.request()
     }
 
     private suspend fun persistLocked() {
@@ -115,8 +148,15 @@ class EditorState(
         } else {
             val next = current.copy(date = date, title = title, body = body)
             if (next != current) {
-                repository.save(next)
-                stored = next
+                val saved = repository.save(current, next)
+                stored = saved
+                if (saved.id != current.id) {
+                    entryId = saved.id
+                    onCreated(saved.id)
+                    repository.get(saved.id)?.let { attachments = it.orderedAttachments }
+                }
+                // Typed while saving: there is more to write.
+                if (date != next.date || title != next.title || body != next.body) return
             }
         }
         dirty = false

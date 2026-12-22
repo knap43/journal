@@ -1,5 +1,6 @@
 package com.knap43.journal.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -19,7 +20,17 @@ data class Entry(
     val title: String,
     val body: String,
     val createdAt: Long,
+    /** Also tells versions apart: it grows with every change, whichever side made it. */
     val updatedAt: Long,
+    /** The entry's file in the journal folder, and that file's stamp when it was last in step. */
+    val fileName: String? = null,
+    val fileStamp: String? = null,
+    /** Fingerprint of the file's text at that time; a stamp may change while the text does not. */
+    val fileHash: String? = null,
+    /** Holds changes the file doesn't have yet. */
+    @ColumnInfo(defaultValue = "1") val pending: Boolean = true,
+    /** Front matter from the file that the app doesn't use, kept so rewriting never loses it. */
+    @ColumnInfo(defaultValue = "") val extra: String = "",
 ) {
     val isBlank: Boolean get() = title.isBlank() && body.isBlank()
 }

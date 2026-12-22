@@ -14,11 +14,26 @@ android {
         applicationId = "com.knap43.journal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    signingConfigs {
+        // A shared, non-secret key, so that builds from any machine (or CI) install over one
+        // another. Uninstalling to switch keys would erase the entries kept in the app.
+        getByName("debug") {
+            storeFile = rootProject.file("keystore/shared-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        // Installs beside the real journal, with entries of its own.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -64,4 +79,6 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.serialization.json)
+
+    testImplementation(libs.junit)
 }

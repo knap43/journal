@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
@@ -73,6 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.knap43.journal.data.EntryWithAttachments
 import com.knap43.journal.data.Exporter
+import com.knap43.journal.data.FolderSync
+import com.knap43.journal.data.Importer
 import com.knap43.journal.data.JournalRepository
 import com.knap43.journal.ui.theme.AppearanceDialog
 import com.knap43.journal.ui.theme.ProseFamily
@@ -88,6 +92,8 @@ import kotlinx.coroutines.launch
 fun TimelineScreen(
     repository: JournalRepository,
     exporter: Exporter,
+    importer: Importer,
+    folder: FolderSync,
     onOpen: (Long) -> Unit,
     onNew: () -> Unit,
 ) {
@@ -112,6 +118,26 @@ fun TimelineScreen(
             snackbar.showSnackbar(message)
         }
     }
+
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val message = runCatching { importer.importZip(uri) }.fold(
+                onSuccess = { (added, skipped) ->
+                    val count = if (added == 1) "Imported 1 entry" else "Imported $added entries"
+                    if (skipped == 0) count else "$count; $skipped already here"
+                },
+                onFailure = { "Import failed; nothing usable in that file" },
+            )
+            folder.request()
+            snackbar.showSnackbar(message)
+        }
+    }
+
+    var folderOpen by remember { mutableStateOf(false) }
+    if (folderOpen) FolderDialog(folder, onDismiss = { folderOpen = false })
+    val folderStatus by folder.status.collectAsStateWithLifecycle()
+    LaunchedEffect(folderStatus.problem) { folderStatus.problem?.let { snackbar.showSnackbar(it) } }
 
     BackHandler(enabled = searching) { searching = false; query = "" }
 
@@ -150,6 +176,19 @@ fun TimelineScreen(
                                         menuOpen = false
                                         export.launch("journal-${LocalDate.now()}.zip")
                                     },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import journal") },
+                                    leadingIcon = { Icon(Icons.Outlined.FileUpload, null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        import.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Journal folder") },
+                                    leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+                                    onClick = { menuOpen = false; folderOpen = true },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Appearance") },

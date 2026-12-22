@@ -22,6 +22,12 @@ import com.knap43.journal.ui.timeline.TimelineScreen
 private const val NEW_ENTRY = -1L
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        // The files may have been edited while the app was away.
+        (application as JournalApp).folder.request()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -47,12 +53,15 @@ class MainActivity : ComponentActivity() {
                         TimelineScreen(
                             repository = app.repository,
                             exporter = app.exporter,
+                            importer = app.importer,
+                            folder = app.folder,
                             onOpen = { open = it },
                             onNew = { newSession++; open = NEW_ENTRY },
                         )
                     } else {
                         EditorScreen(
                             repository = app.repository,
+                            folder = app.folder,
                             appScope = app.appScope,
                             entryId = target.takeIf { it != NEW_ENTRY },
                             sessionKey = if (target == NEW_ENTRY) "new-$newSession" else "entry-$target",

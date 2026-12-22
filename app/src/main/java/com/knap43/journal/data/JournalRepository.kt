@@ -13,8 +13,9 @@ import java.util.UUID
 class JournalRepository(
     private val context: Context,
     private val dao: JournalDao,
+    val attachmentsDir: File,
+    private val folder: FolderSync,
 ) {
-    val attachmentsDir: File = File(context.filesDir, "attachments").apply { mkdirs() }
 
     fun fileOf(attachment: Attachment): File = File(attachmentsDir, attachment.fileName)
 
@@ -34,14 +35,30 @@ class JournalRepository(
         return dao.insert(Entry(date = date, title = title, body = body, createdAt = now, updatedAt = now))
     }
 
-    suspend fun save(entry: Entry) {
-        dao.update(entry.copy(updatedAt = System.currentTimeMillis()))
+    fun observeOne(id: Long): Flow<Entry?> = dao.observeOne(id)
+
+    /**
+     * Saves [next], an edit of [base], and returns the entry as stored. If [base] has meanwhile
+     * been changed or removed through its file, the edit becomes an entry of its own instead, so
+     * neither version is lost.
+     */
+    suspend fun save(base: Entry, next: Entry): Entry {
+        val now = maxOf(System.currentTimeMillis(), base.updatedAt + 1)
+        if (dao.saveText(base.id, next.date, next.title, next.body, now, base.updatedAt) > 0) {
+            return next.copy(updatedAt = now, pending = true)
+        }
+        val separate = next.copy(id = 0, updatedAt = now, fileName = null, fileStamp = null, fileHash = null, pending = true)
+        val photos = dao.get(base.id)?.attachments.orEmpty()
+        return separate.copy(id = dao.insertWithPhotos(separate, photos))
     }
 
     suspend fun delete(id: Long) {
         val existing = dao.get(id) ?: return
-        withContext(Dispatchers.IO) { existing.attachments.forEach { fileOf(it).delete() } }
-        dao.deleteEntry(id)
+        withContext(Dispatchers.IO) {
+            existing.entry.fileName?.let(folder::noteDeletedFile)
+            dao.deleteEntry(id)
+            existing.attachments.forEach { discard(it) }
+        }
     }
 
     /** Copies the picked content into private storage, so the journal never depends on the gallery. */
@@ -66,11 +83,21 @@ class JournalRepository(
             mimeType = mime,
             position = dao.maxPosition(entryId) + 1,
         )
-        attachment.copy(id = dao.insert(attachment))
+        val id = dao.insert(attachment)
+        dao.touch(entryId, System.currentTimeMillis())
+        attachment.copy(id = id)
     }
 
     suspend fun removeAttachment(attachment: Attachment) {
         dao.delete(attachment)
-        withContext(Dispatchers.IO) { fileOf(attachment).delete() }
+        dao.touch(attachment.entryId, System.currentTimeMillis())
+        withContext(Dispatchers.IO) { discard(attachment) }
+    }
+
+    /** Deletes a photo's files, unless another entry shows it too. */
+    private suspend fun discard(attachment: Attachment) {
+        if (dao.photoUses(attachment.fileName) > 0) return
+        folder.noteDeletedPhoto(attachment.fileName)
+        fileOf(attachment).delete()
     }
 }
